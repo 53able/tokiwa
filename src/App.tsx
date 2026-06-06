@@ -29,6 +29,7 @@ import {
   requestNotificationPermission,
   showTimerNotification
 } from './notifications';
+import { ScreenWakeLockController, WakeLockStatus } from './wakeLock';
 
 type CompletionSource = 'live' | 'reopen';
 
@@ -246,6 +247,24 @@ function NotificationPanel({ capability, onCapabilityChange }: { capability: Not
   );
 }
 
+function WakeLockStatusMessage({ status }: { status: WakeLockStatus }) {
+  if (status.kind === 'idle' || status.kind === 'released') return null;
+
+  if (status.kind === 'requesting') {
+    return <p className="status" data-testid="wake-lock-status">画面スリープ抑止を有効化しています。</p>;
+  }
+
+  if (status.kind === 'active') {
+    return <p className="status good" data-testid="wake-lock-status">タイマー中の画面スリープ抑止が有効です。</p>;
+  }
+
+  if (status.kind === 'unsupported') {
+    return <p className="status" data-testid="wake-lock-status">{status.reason} iOSでは端末の自動ロック設定に依存します。</p>;
+  }
+
+  return <p className="status" data-testid="wake-lock-status">画面スリープ抑止を有効にできませんでした。{status.reason}</p>;
+}
+
 export function App() {
   const now = useNow();
   const [durationMs, setDurationMs] = useState(DEFAULT_DURATION_MS);
@@ -253,9 +272,23 @@ export function App() {
   const [completedTimer, setCompletedTimer] = useState<{ timer: ActiveTimer; source: CompletionSource } | null>(null);
   const [error, setError] = useState('');
   const [capability, setCapability] = useState<NotificationCapability>(() => getNotificationCapability());
+  const [wakeLockStatus, setWakeLockStatus] = useState<WakeLockStatus>({ kind: 'idle' });
   const [durationHistory, setDurationHistory] = useState(() => loadDurationHistory());
   const [resetArmed, setResetArmed] = useState(false);
   const completedNotifiedRef = useRef<number | null>(null);
+  const wakeLockControllerRef = useRef<ScreenWakeLockController | null>(null);
+
+  useEffect(() => {
+    const controller = new ScreenWakeLockController();
+    wakeLockControllerRef.current = controller;
+    const unsubscribe = controller.subscribe(setWakeLockStatus);
+
+    return () => {
+      unsubscribe();
+      void controller.release('アプリを閉じたため、画面スリープ抑止を解除しました。');
+      wakeLockControllerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const restored = loadTimer(localStorage, Date.now());
@@ -277,6 +310,29 @@ export function App() {
     const id = window.setTimeout(() => setResetArmed(false), 3200);
     return () => window.clearTimeout(id);
   }, [activeTimer, resetArmed]);
+
+  useEffect(() => {
+    const controller = wakeLockControllerRef.current;
+    if (!controller) return;
+
+    if (activeTimer) {
+      void controller.acquire();
+      return;
+    }
+
+    void controller.release('タイマーが停止したため、画面スリープ抑止を解除しました。');
+  }, [activeTimer]);
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'visible' && activeTimer) {
+        void wakeLockControllerRef.current?.acquire();
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [activeTimer]);
 
   useEffect(() => {
     if (!activeTimer) return;
@@ -376,6 +432,7 @@ export function App() {
           />
           <div className="time-display" data-testid="remaining-time">{formatDuration(remaining)}</div>
           <p>終了予定 {formatEndTime(activeTimer.targetEndAt)}</p>
+          <WakeLockStatusMessage status={wakeLockStatus} />
           <div
             className="ratio-panel"
             data-testid="timer-ratio"
