@@ -11,6 +11,7 @@ playwright-report/
 .gsd-id
 .mcp.json
 .bg-shell/
+.artifacts/
 .DS_Store
 Thumbs.db
 nul
